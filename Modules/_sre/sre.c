@@ -930,19 +930,25 @@ sre_match(SRE_STATE* state, SRE_CODE* pattern)
     return sre_ucs4_match(state, pattern, 1);
 }
 
+/* check that the literal which is a part of every match occurs in the string */
+static Py_NO_INLINE int
+sre_contains_required(SRE_STATE* state, SRE_CODE* pattern)
+{
+    if (state->charsize == 1)
+        return sre_ucs1_contains_required(state, pattern);
+    if (state->charsize == 2)
+        return sre_ucs2_contains_required(state, pattern);
+    assert(state->charsize == 4);
+    return sre_ucs4_contains_required(state, pattern);
+}
+
 LOCAL(Py_ssize_t)
 sre_search(SRE_STATE* state, SRE_CODE* pattern)
 {
-    if (pattern[0] == SRE_OP_INFO && (pattern[2] & SRE_INFO_REQUIRED)) {
-        int found;
-        if (state->charsize == 1)
-            found = sre_ucs1_contains_required(state, pattern);
-        else if (state->charsize == 2)
-            found = sre_ucs2_contains_required(state, pattern);
-        else
-            found = sre_ucs4_contains_required(state, pattern);
-        if (!found)
-            return 0;
+    if (pattern[0] == SRE_OP_INFO && (pattern[2] & SRE_INFO_REQUIRED)
+        && !sre_contains_required(state, pattern))
+    {
+        return 0;
     }
 
     if (state->charsize == 1)
