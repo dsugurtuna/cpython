@@ -2901,6 +2901,32 @@ class ReTests(unittest.TestCase):
         self.assertEqual(re.findall(r'(?:ab)?+', 'ababc'), ['ab', 'ab', '', ''])
         self.assertEqual(re.findall(r'(?:ab){1,3}+', 'ababc'), ['abab'])
 
+    def test_search_required_literal(self):
+        # A literal which is a part of every match is searched for first.
+        for tail in '', '\xe9', '\u20ac', '\U0001f600':
+            with self.subTest(tail=tail):
+                s = 'x = 12; y = 345 pt' + tail
+                self.assertEqual(re.search(r'\d+ pt', s).span(), (12, 18))
+                self.assertIsNone(re.search(r'\d+ px', s))
+                self.assertIsNone(re.search(r'\d+ \u20acp', s))
+                self.assertIsNone(re.search(r'\d+ p\U0001f601', s))
+                self.assertEqual(re.findall(r'(\w) = ', s), ['x', 'y'])
+                self.assertEqual(re.split(r'\s*;\s*', s),
+                                 ['x = 12', 'y = 345 pt' + tail])
+        self.assertEqual(re.search(br'\d+ pt', b'345 pt').span(), (0, 6))
+        self.assertIsNone(re.search(br'\d+ px', b'345 pt'))
+
+        # The whole literal should be in the searched range.
+        p = re.compile(r'\w+: ab')
+        self.assertEqual(p.search('k: ab').span(), (0, 5))
+        self.assertIsNone(p.search('k: ab', 0, 4))
+        self.assertIsNone(p.search('k: ab k: a', 1))
+        self.assertEqual(p.search('k: ab k: ab', 1).span(), (6, 11))
+        self.assertEqual(p.search('k: aab, k: ab').span(), (8, 13))
+
+        # This takes exponential time without the search for the literal.
+        self.assertIsNone(re.search(r'(a+)+b', 'a' * 100))
+
     def test_atomic_grouping(self):
         """Test Atomic Grouping
         Test non-capturing groups of the form (?>...), which does
@@ -3128,6 +3154,65 @@ ATOMIC_GROUP
         # BIGCHARSET bitmap must not fail (the disassembler needs _CODEBITS).
         out = get_debug_out(r'[aeiou]')
         self.assertIn('CHARSET', out)
+
+    def test_required_literal(self):
+        self.assertEqual(get_debug_out(r'\d+ab'), '''\
+MAX_REPEAT 1 MAXREPEAT
+  CATEGORY CATEGORY_DIGIT
+LITERAL 97
+LITERAL 98
+
+ 0. INFO 8 0b1000 3 MAXREPEAT (to 9)
+      required [0x61, 0x62] ('ab')
+ 9: REPEAT_ONE 6 1 MAXREPEAT (to 16)
+13.   CATEGORY UNI_DIGIT
+15.   SUCCESS
+16: LITERAL 0x61 ('a')
+18. LITERAL 0x62 ('b')
+20. SUCCESS
+''')
+
+    def test_required_literal_and_charset(self):
+        out = get_debug_out(r'[^a-c\d]\s+ab')
+        self.assertIn('''\
+ 0. INFO 15 0b1100 4 MAXREPEAT (to 16)
+      in
+ 5.     NEGATE
+ 6.     RANGE 0x61 0x63 ('a'-'c')
+ 9.     CATEGORY UNI_DIGIT
+11.     FAILURE
+      required [0x61, 0x62] ('ab')
+16: IN 8 (to 25)
+''', out)
+
+    def test_required_literal_selection(self):
+        def required(pattern, flags=0):
+            p = re._parser.parse(pattern, flags)
+            code = []
+            re._optimizer._compile_info(code, p, p.state.flags)
+            if not code[2] & re._constants.SRE_INFO_REQUIRED:
+                return None
+            return ''.join(map(chr, code[-2-code[-2]:-2]))
+
+        self.assertEqual(required(r'\w+@\w+\.com'), '.com')
+        self.assertEqual(required(r'.a.b'), 'b')
+        self.assertEqual(required(r'.a(?:b(c))'), 'abc')
+        self.assertEqual(required(r'.a(?:bc)+d'), 'abc')
+        self.assertEqual(required(r'(?m:^).a$\nb'), 'a\nb')
+        self.assertEqual(required(r'(?i:.a1)'), '1')
+        self.assertEqual(required(r'(?i).a(?-i:b)c'), 'b')
+        self.assertEqual(required(b'.a1', re.LOCALE), 'a1')
+        # not a part of every match
+        for pattern in (r'.a?', r'.(?:a|b)', r'.(?=a)', r'.(?!a)', r'.(?<=a)',
+                        r'(.)(?(1)a|b)', r'(.)\1', r'.[^a]', r'(?i).a'):
+            with self.subTest(pattern=pattern):
+                self.assertIsNone(required(pattern))
+        self.assertIsNone(required(b'.1', re.LOCALE | re.IGNORECASE))
+        # searching is already fast
+        for pattern in (r'ab.c', r'^.a', r'\A.a', r'(^.a)'):
+            with self.subTest(pattern=pattern):
+                self.assertIsNone(required(pattern))
+        self.assertEqual(required(r'^.a', re.MULTILINE), 'a')
 
     def test_possesive_repeat_one(self):
         self.assertEqual(get_debug_out(r'a?+'), '''\

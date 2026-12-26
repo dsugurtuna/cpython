@@ -933,6 +933,18 @@ sre_match(SRE_STATE* state, SRE_CODE* pattern)
 LOCAL(Py_ssize_t)
 sre_search(SRE_STATE* state, SRE_CODE* pattern)
 {
+    if (pattern[0] == SRE_OP_INFO && (pattern[2] & SRE_INFO_REQUIRED)) {
+        int found;
+        if (state->charsize == 1)
+            found = sre_ucs1_contains_required(state, pattern);
+        else if (state->charsize == 2)
+            found = sre_ucs2_contains_required(state, pattern);
+        else
+            found = sre_ucs4_contains_required(state, pattern);
+        if (!found)
+            return 0;
+    }
+
     if (state->charsize == 1)
         return sre_ucs1_search(state, pattern);
     if (state->charsize == 2)
@@ -2247,8 +2259,8 @@ _validate_inner(SRE_CODE *code, SRE_CODE *end, Py_ssize_t groups)
             {
                 /* A minimal info field is
                    <INFO> <1=skip> <2=flags> <3=min> <4=max>;
-                   If SRE_INFO_PREFIX or SRE_INFO_CHARSET is in the flags,
-                   more follows. */
+                   If SRE_INFO_PREFIX, SRE_INFO_CHARSET or SRE_INFO_REQUIRED
+                   is in the flags, more follows. */
                 SRE_CODE flags, i;
                 SRE_CODE *newcode;
                 GET_SKIP;
@@ -2259,8 +2271,22 @@ _validate_inner(SRE_CODE *code, SRE_CODE *end, Py_ssize_t groups)
                 /* Check that only valid flags are present */
                 if ((flags & ~(SRE_INFO_PREFIX |
                                SRE_INFO_LITERAL |
-                               SRE_INFO_CHARSET)) != 0)
+                               SRE_INFO_CHARSET |
+                               SRE_INFO_REQUIRED)) != 0)
                     FAIL;
+                /* Validate the required literal, which is at the end */
+                SRE_CODE required_size = 0;
+                if (flags & SRE_INFO_REQUIRED) {
+                    if (newcode - code < 2)
+                        FAIL;
+                    SRE_CODE required_len = newcode[-2];
+                    if (newcode[-1] >= required_len)
+                        FAIL;
+                    if (required_len > (uintptr_t)(newcode - code) - 2)
+                        FAIL;
+                    required_size = required_len + 2;
+                    newcode -= required_size;
+                }
                 /* PREFIX and CHARSET are mutually exclusive */
                 if ((flags & SRE_INFO_PREFIX) &&
                     (flags & SRE_INFO_CHARSET))
@@ -2300,6 +2326,7 @@ _validate_inner(SRE_CODE *code, SRE_CODE *end, Py_ssize_t groups)
                   VTRACE(("code=%p, newcode=%p\n", code, newcode));
                     FAIL;
                 }
+                code += required_size;
             }
             break;
 

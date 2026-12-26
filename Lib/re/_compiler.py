@@ -346,6 +346,9 @@ def dis(code):
                     max = 'MAXREPEAT'
                 print_(op, skip, bin(flags), min, max, to=i+skip)
                 start = i+4
+                info_end = i+skip
+                if flags & SRE_INFO_REQUIRED:
+                    info_end -= code[info_end-2] + 2
                 if flags & SRE_INFO_PREFIX:
                     prefix_len, prefix_skip = code[i+4: i+6]
                     print_2('  prefix_skip', prefix_skip)
@@ -360,8 +363,13 @@ def dis(code):
                 if flags & SRE_INFO_CHARSET:
                     level += 1
                     print_2('in')
-                    dis_(start, i+skip)
+                    dis_(start, info_end)
                     level -= 1
+                if flags & SRE_INFO_REQUIRED:
+                    required = code[info_end: i+skip-2]
+                    print_2('  required',
+                            '[%s]' % ', '.join('%#02x' % x for x in required),
+                            '(%r)' % ''.join(map(chr, required)))
                 i += skip
             else:
                 raise ValueError(op)

@@ -20,6 +20,7 @@ from . import _parser
 from ._constants import *
 
 _CHARSET_ALL = [(NEGATE, None)]
+_REPEATING_CODES = {MAX_REPEAT, MIN_REPEAT, POSSESSIVE_REPEAT}
 _UNIT_CODES = {LITERAL, NOT_LITERAL, ANY, IN, CATEGORY}
 
 def _combine_flags(flags, add_flags, del_flags,
@@ -357,6 +358,66 @@ def _get_charset_prefix(pattern, flags):
         return charset
     return None
 
+# Upper limit for the length of the required literal.  It bounds the cost of
+# a false positive in the search for the literal.
+_MAXREQUIRED = 32
+
+def _get_required_literal(pattern, flags):
+    # look for the longest run of literals which is a part of every match.
+    # prefer the last one: its absence prevents more backtracking
+    if flags & SRE_FLAG_IGNORECASE and flags & SRE_FLAG_LOCALE:
+        return []
+    best = []
+    run = []
+    def flush():
+        nonlocal best, run
+        if len(run) >= len(best):
+            best = run
+        run = []
+    def walk(pattern, flags):
+        iscased = _get_iscased(flags)
+        for op, av in pattern:
+            if op is LITERAL and not (iscased and iscased(av)):
+                run.append(av)
+            elif op is SUBPATTERN:
+                group, add_flags, del_flags, p = av
+                flags1 = _combine_flags(flags, add_flags, del_flags)
+                if not (flags1 & SRE_FLAG_IGNORECASE and
+                        flags1 & SRE_FLAG_LOCALE):
+                    walk(p, flags1)
+                else:
+                    flush()
+            elif op in _REPEATING_CODES and av[0]:
+                # the first iteration directly follows the preceding item,
+                # but it is unknown what precedes the following item
+                walk(av[2], flags)
+                flush()
+            elif op is not AT:
+                flush()
+    walk(pattern, flags)
+    flush()
+    return best[:_MAXREQUIRED]
+
+def _rarest(literal):
+    # index of the character which is expected to be the least common
+    def key(i):
+        c = chr(literal[i])
+        return (c in ' \n', c in 'etaoinsrhldcu', c.isalnum())
+    return min(range(len(literal)), key=key)
+
+def _is_anchored(pattern, flags):
+    # can the pattern only match at the beginning of the string?
+    while pattern.data:
+        op, av = pattern.data[0]
+        if op is SUBPATTERN:
+            group, add_flags, del_flags, pattern = av
+            flags = _combine_flags(flags, add_flags, del_flags)
+        else:
+            return op is AT and (av is AT_BEGINNING_STRING or
+                                 (av is AT_BEGINNING and
+                                  not flags & SRE_FLAG_MULTILINE))
+    return False
+
 def _compile_info(code, pattern, flags):
     # internal: compile an info block.  in the current version,
     # this contains min/max pattern width, and an optional literal
@@ -371,6 +432,7 @@ def _compile_info(code, pattern, flags):
     prefix = []
     prefix_skip = 0
     charset = None # not used
+    required = []
     if not (flags & SRE_FLAG_IGNORECASE and flags & SRE_FLAG_LOCALE):
         # look for literal prefix
         prefix, prefix_skip, got_all = _get_literal_prefix(pattern, flags)
@@ -382,6 +444,10 @@ def _compile_info(code, pattern, flags):
                 assert not hascased
                 if charset == _CHARSET_ALL:
                     charset = None
+            # searching for a prefix is already fast, and an anchored pattern
+            # is not searched for
+            if not _is_anchored(pattern, flags):
+                required = _get_required_literal(pattern, flags)
 ##     if prefix:
 ##         print("*** PREFIX", prefix, prefix_skip)
 ##     if charset:
@@ -398,6 +464,8 @@ def _compile_info(code, pattern, flags):
             mask = mask | SRE_INFO_LITERAL
     elif charset:
         mask = mask | SRE_INFO_CHARSET
+    if required:
+        mask = mask | SRE_INFO_REQUIRED
     emit(mask)
     # pattern length
     if lo < MAXCODE:
@@ -417,6 +485,11 @@ def _compile_info(code, pattern, flags):
         code.extend(_generate_overlap_table(prefix))
     elif charset:
         _compile_charset(charset, flags, code)
+    # add required literal.  it is found from the end of the block
+    if required:
+        code.extend(required)
+        emit(len(required)) # length
+        emit(_rarest(required)) # index of the character to look for
     code[skip] = len(code) - skip
 
 # Difference-fusion peephole: rewrite [A--B]-style A(?<![B]) into a single

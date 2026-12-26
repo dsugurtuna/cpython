@@ -1749,6 +1749,52 @@ exit:
 #define RESET_CAPTURE_GROUP() \
     do { state->lastmark = state->lastindex = -1; } while (0)
 
+/* check that the literal which is a part of every match occurs in the string */
+static int
+SRE(contains_required)(SRE_STATE *state, SRE_CODE *pattern)
+{
+    /* the info block ends with <literal data> <length> <index>, where index
+       is the index of the character which is searched for first */
+    SRE_CODE *info_end = pattern + 1 + pattern[1];
+    Py_ssize_t len = info_end[-2];
+    Py_ssize_t index = info_end[-1];
+    SRE_CODE *literal = info_end - 2 - len;
+    SRE_CHAR *ptr = (SRE_CHAR *)state->start;
+    SRE_CHAR *end = (SRE_CHAR *)state->end;
+    Py_ssize_t i;
+
+    if (end - ptr < len)
+        return 0;
+#if SIZEOF_SRE_CHAR < 4
+    for (i = 0; i < len; i++)
+        if ((SRE_CODE)(SRE_CHAR) literal[i] != literal[i])
+            return 0; /* literal can't match: doesn't fit in char width */
+#endif
+    SRE_CHAR c = (SRE_CHAR) literal[index];
+    ptr += index;
+    end -= len - index - 1;
+    while (ptr < end) {
+#if SIZEOF_SRE_CHAR == 1
+        ptr = memchr(ptr, c, end - ptr);
+        if (ptr == NULL)
+            return 0;
+#else
+        while (*ptr != c) {
+            if (++ptr >= end)
+                return 0;
+        }
+#endif
+        for (i = 0; i < len; i++) {
+            if (ptr[i - index] != (SRE_CHAR) literal[i])
+                break;
+        }
+        if (i == len)
+            return 1;
+        ptr++;
+    }
+    return 0;
+}
+
 LOCAL(Py_ssize_t)
 SRE(search)(SRE_STATE* state, SRE_CODE* pattern)
 {
