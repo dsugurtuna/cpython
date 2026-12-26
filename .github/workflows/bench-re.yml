@@ -1,0 +1,91 @@
+name: Benchmark re
+
+# Compares main with the re-required-literal branch.  Only for this fork.
+
+on:
+  push:
+    branches: ['bench/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE: e2358e062a
+  PATCHED: 5d96f70
+
+jobs:
+  linux:
+    name: ${{ matrix.os }}, ${{ matrix.cc }}, build ${{ matrix.build }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, ubuntu-26.04-arm]
+        cc: [gcc]
+        build: [1, 2]
+        include:
+        - { os: ubuntu-26.04, cc: clang, build: 1 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 170
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        fetch-depth: 5
+        persist-credentials: false
+    - run: sudo ./.github/workflows/posix-deps-apt.sh
+    - if: matrix.cc == 'clang'
+      run: sudo apt-get -yq install clang llvm lld
+    - name: Build main and the patch (PGO, LTO)
+      run: |
+        for t in BASE PATCHED; do
+          git worktree add --detach "../$t" "${!t}"
+          (
+            cd "../$t"
+            ./configure -q --enable-optimizations --with-lto
+            make -s -j"$(nproc)" > build.log 2>&1 || { tail -50 build.log; exit 1; }
+            ./python -VV
+          )
+        done
+    - name: Get pyperformance
+      run: |
+        python3 -m venv venv
+        venv/bin/pip -q install pyperformance
+        mkdir site && cp -R venv/lib/python3*/site-packages/pyperf site/
+        cp -R venv/lib/python3*/site-packages/pyperformance/data-files/benchmarks benchmarks
+    - name: Compare
+      run: python3 bench-re/compare.py ../BASE/python ../PATCHED/python ../BASE benchmarks site
+
+  windows:
+    name: windows-2025, MSVC
+    runs-on: windows-2025
+    timeout-minutes: 200
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        fetch-depth: 5
+        persist-credentials: false
+    - name: Build main and the patch (PGO)
+      shell: bash
+      run: |
+        for t in BASE PATCHED; do
+          git worktree add --detach "../$t" "${!t}"
+          (cd "../$t" && ./Platforms/Windows/build.bat -e --pgo -p x64 > build.log 2>&1 || { tail -50 build.log; exit 1; })
+        done
+        find ../BASE ../PATCHED -name python.exe -not -path '*instrumented*'
+    - name: Get pyperformance
+      shell: bash
+      run: |
+        python -m venv venv
+        venv/Scripts/pip -q install pyperformance
+        mkdir site && cp -R venv/Lib/site-packages/pyperf site/
+        cp -R venv/Lib/site-packages/pyperformance/data-files/benchmarks benchmarks
+    - name: Compare
+      shell: bash
+      run: |
+        exe() { find "../$1" -name python.exe -path '*amd64*' -not -path '*instrumented*' | head -1; }
+        python bench-re/compare.py "$(exe BASE)" "$(exe PATCHED)" ../BASE benchmarks site
