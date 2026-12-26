@@ -1,10 +1,11 @@
-name: Benchmark re, noise
+name: Benchmark re, layout
 
-# How much does the speed of re depend on the build?  Only for this fork.
+# Is the difference between two builds caused by the change or by chance?
+# Only for this fork.
 
 on:
   push:
-    branches: ['bench/re-noise']
+    branches: ['bench/re-layout']
 
 permissions:
   contents: read
@@ -18,45 +19,78 @@ env:
   PATCHED: 7f6ada1
 
 jobs:
-  linux:
-    name: ${{ matrix.os }}, ${{ matrix.cc }}
+  build:
+    name: Build ${{ matrix.variant }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04]
-        cc: [gcc, clang]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
-    env:
-      CC: ${{ matrix.cc }}
+        variant:
+        - main-1
+        - main-2
+        - main-nops8
+        - main-nops24
+        - main-nops40
+        - main-check
+        - patched-1
+        - patched-2
+        - patched-nops8
+        - patched-nops24
+        - patched-nops40
+        - patched-oldtests
+        - patched-noinline
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
     steps:
     - uses: actions/checkout@v7.0.1
       with:
-        fetch-depth: 6
+        fetch-depth: 8
         persist-credentials: false
     - run: sudo ./.github/workflows/posix-deps-apt.sh
-    - if: matrix.cc == 'clang'
-      run: sudo apt-get -yq install clang llvm lld
-    - name: Build main and the patch twice (PGO, LTO)
-      run: |
+    - name: Build with PGO and LTO
+      run: bash bench-re/variant.sh ${{ matrix.variant }}
+    - uses: actions/upload-artifact@v7.0.1
+      with:
+        name: py-${{ matrix.variant }}
+        path: ${{ matrix.variant }}.tgz
+        retention-days: 3
+
+  compare:
+    name: Compare ${{ matrix.machine }}
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        fetch-depth: 8
+        persist-credentials: false
+    - uses: actions/download-artifact@v8.0.1
+      with:
+        pattern: py-*
+        path: builds
+        merge-multiple: true
+    - run: |
         lscpu | grep 'Model name'
-        for i in 1 2; do
-          for t in MAIN PATCHED; do
-            git worktree add --detach "../${t}_$i" "${!t}"
-            (
-              cd "../${t}_$i"
-              ./configure -q --enable-optimizations --with-lto
-              make -s -j"$(nproc)" > build.log 2>&1 || { tail -50 build.log; exit 1; }
-              ./python -VV
-              sha256sum python
-            )
-          done
-        done
-    - name: Get pyperformance
+        cd builds && for f in *.tgz; do tar -xzf "$f"; done && ls -d */
+    - run: git worktree add --detach ../corpus "$MAIN"
+    - run: python3 bench-re/layout.py ../corpus builds/*/
+    - name: Where the time of the search for a prefix is spent
+      if: always()
+      continue-on-error: true
       run: |
-        python3 -m venv venv
-        venv/bin/pip -q install pyperformance
-        mkdir site && cp -R venv/lib/python3*/site-packages/pyperf site/
-        cp -R venv/lib/python3*/site-packages/pyperformance/data-files/benchmarks benchmarks
-    - name: Compare
-      run: python3 bench-re/noise.py ../MAIN_1/python ../MAIN_2/python ../PATCHED_1/python ../PATCHED_2/python ../MAIN_1 benchmarks site
+        for d in builds/*/; do
+          echo "== $d"
+          nm -S "$d/python" | grep -iE ' t (sre_|_sre_.*search|pattern_search)' || true
+        done
+        for d in builds/main-1 builds/main-2 builds/patched-1 builds/patched-2 builds/patched-noinline; do
+          echo "=== loops with a comparison of one byte in $d"
+          objdump -d --no-show-raw-insn "$d/python" |
+            awk '/^[0-9a-f]+ <[^>]*(sre|SRE|pattern)[^>]*search[^>]*>:/{p=1} /^$/{p=0} p' > f.txt
+          wc -l f.txt
+          grep -nE 'cmp +(%([a-d]l|sil|dil|bpl|r[0-9]+b),(-?0x[0-9a-f]+)?\(|(-?0x[0-9a-f]+)?\(%r[a-z0-9]+\),%([a-d]l|sil|dil|bpl|r[0-9]+b))' -A5 -B5 f.txt | head -150 || true
+        done
