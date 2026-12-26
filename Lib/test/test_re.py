@@ -3156,15 +3156,15 @@ ATOMIC_GROUP
         self.assertIn('CHARSET', out)
 
     def test_required_literal(self):
-        self.assertEqual(get_debug_out(r'\d+ab'), '''\
-MAX_REPEAT 1 MAXREPEAT
+        self.assertEqual(get_debug_out(r'\d{1,3}ab'), '''\
+MAX_REPEAT 1 3
   CATEGORY CATEGORY_DIGIT
 LITERAL 97
 LITERAL 98
 
- 0. INFO 8 0b1000 3 MAXREPEAT (to 9)
+ 0. INFO 8 0b1000 3 5 (to 9)
       required [0x61, 0x62] ('ab')
- 9: REPEAT_ONE 6 1 MAXREPEAT (to 16)
+ 9: REPEAT_ONE 6 1 3 (to 16)
 13.   CATEGORY UNI_DIGIT
 15.   SUCCESS
 16: LITERAL 0x61 ('a')
@@ -3173,9 +3173,9 @@ LITERAL 98
 ''')
 
     def test_required_literal_and_charset(self):
-        out = get_debug_out(r'[^a-c\d]\s+ab')
+        out = get_debug_out(r'[^a-c\d]\s{1,2}ab')
         self.assertIn('''\
- 0. INFO 15 0b1100 4 MAXREPEAT (to 16)
+ 0. INFO 15 0b1100 4 5 (to 16)
       in
  5.     NEGATE
  6.     RANGE 0x61 0x63 ('a'-'c')
