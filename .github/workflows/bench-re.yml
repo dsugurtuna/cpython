@@ -1,0 +1,62 @@
+name: Benchmark re, noise
+
+# How much does the speed of re depend on the build?  Only for this fork.
+
+on:
+  push:
+    branches: ['bench/re-noise']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MAIN: e2358e062a
+  PATCHED: 7f6ada1
+
+jobs:
+  linux:
+    name: ${{ matrix.os }}, ${{ matrix.cc }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04]
+        cc: [gcc, clang]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        fetch-depth: 6
+        persist-credentials: false
+    - run: sudo ./.github/workflows/posix-deps-apt.sh
+    - if: matrix.cc == 'clang'
+      run: sudo apt-get -yq install clang llvm lld
+    - name: Build main and the patch twice (PGO, LTO)
+      run: |
+        lscpu | grep 'Model name'
+        for i in 1 2; do
+          for t in MAIN PATCHED; do
+            git worktree add --detach "../${t}_$i" "${!t}"
+            (
+              cd "../${t}_$i"
+              ./configure -q --enable-optimizations --with-lto
+              make -s -j"$(nproc)" > build.log 2>&1 || { tail -50 build.log; exit 1; }
+              ./python -VV
+              sha256sum python
+            )
+          done
+        done
+    - name: Get pyperformance
+      run: |
+        python3 -m venv venv
+        venv/bin/pip -q install pyperformance
+        mkdir site && cp -R venv/lib/python3*/site-packages/pyperf site/
+        cp -R venv/lib/python3*/site-packages/pyperformance/data-files/benchmarks benchmarks
+    - name: Compare
+      run: python3 bench-re/noise.py ../MAIN_1/python ../MAIN_2/python ../PATCHED_1/python ../PATCHED_2/python ../MAIN_1 benchmarks site
